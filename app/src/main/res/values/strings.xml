@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Glasses Hub</string>
+    <string name="notification_listener_label">Glasses Hub Maps Forwarder</string>
+</resources>
