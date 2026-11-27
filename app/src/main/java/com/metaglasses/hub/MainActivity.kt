@@ -60,10 +60,12 @@ class MainActivity : ComponentActivity() {
                 val state by coordinator.dashboardState.collectAsState()
                 val previewBitmap by coordinator.previewBitmap.collectAsState()
                 val mapsState by coordinator.mapsApplet.mapsState.collectAsState()
+                val updatesState by coordinator.updatesState.collectAsState()
                 var showSettings by remember { mutableStateOf(false) }
 
                 HubScreen(
                     state = state,
+                    updatesState = updatesState,
                     previewBitmap = previewBitmap,
                     isMapsNotifEnabled = mapsState.isNotificationListenerConnected,
                     onOpenSettings = { showSettings = true },
@@ -85,7 +87,11 @@ class MainActivity : ComponentActivity() {
                     onOpenMapsNotifSettings = {
                         startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     },
-                    onToggleMapsSim = { coordinator.toggleMapsSimulation() }
+                    onToggleMapsSim = { coordinator.toggleMapsSimulation() },
+                    onCheckUpdates = { coordinator.checkForUpdates(speakSummary = false) },
+                    onPullApk = { repoKey -> coordinator.pullAndInstallLatestApk(repoKey) },
+                    onInstallApk = { repoKey -> coordinator.installDownloadedApk(repoKey) },
+                    onPullNextUpdate = { coordinator.pullLatestUpdatesByVoice(null, speakProgress = false) }
                 )
 
                 if (showSettings) {

@@ -31,8 +31,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
+    <!-- Pull & install latest published APKs directly on the phone -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <queries>
         <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.geminivision.app" />
+        <package android:name="com.metakeep.groceries" />
+        <package android:name="com.metamaps.bridge" />
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
@@ -95,6 +101,17 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- Securely serves downloaded APKs to Android's system Package Installer -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 

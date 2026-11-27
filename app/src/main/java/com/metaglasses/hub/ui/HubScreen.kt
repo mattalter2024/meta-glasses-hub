@@ -24,12 +24,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -39,8 +42,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -66,11 +71,15 @@ import com.metaglasses.hub.core.applet.AppletSlot
 import com.metaglasses.hub.core.applet.AppletSummary
 import com.metaglasses.hub.core.audio.ListenMode
 import com.metaglasses.hub.core.data.WakeTriggerMode
+import com.metaglasses.hub.core.updater.AppUpdateEntry
+import com.metaglasses.hub.core.updater.AppUpdateStatus
+import com.metaglasses.hub.core.updater.HubUpdatesState
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HubScreen(
     state: HubDashboardState,
+    updatesState: HubUpdatesState,
     previewBitmap: Bitmap?,
     isMapsNotifEnabled: Boolean,
     onOpenSettings: () -> Unit,
@@ -85,7 +94,11 @@ fun HubScreen(
     onLaunchApplet: (appletId: String, mode: String?) -> Unit,
     onStopApplet: (appletId: String) -> Unit,
     onOpenMapsNotifSettings: () -> Unit,
-    onToggleMapsSim: () -> Unit
+    onToggleMapsSim: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onPullApk: (repoKey: String) -> Unit,
+    onInstallApk: (repoKey: String) -> Unit,
+    onPullNextUpdate: () -> Unit
 ) {
     var voiceSimDraft by remember { mutableStateOf("") }
 
@@ -199,7 +212,19 @@ fun HubScreen(
                 )
             }
 
-            // 5. Activity Log
+            // 5. Published App Updates (GitHub Releases + tracked dist/*.apk)
+            item {
+                PublishedUpdatesCard(
+                    updatesState = updatesState,
+                    onCheckUpdates = onCheckUpdates,
+                    onPullApk = onPullApk,
+                    onInstallApk = onInstallApk,
+                    onPullNextUpdate = onPullNextUpdate,
+                    onOpenSettings = onOpenSettings
+                )
+            }
+
+            // 6. Activity Log
             item {
                 Text(
                     text = "Live Voice & Handoff Log",
@@ -449,7 +474,8 @@ private fun VoiceLauncherCard(
                     "Start Gemini Live",
                     "Open Groceries",
                     "Navigate to Trader Joe's",
-                    "Status",
+                    "Check for updates",
+                    "Pull updates",
                     "Close app"
                 ).forEach { phrase ->
                     AssistChip(
@@ -578,6 +604,188 @@ private fun AppletLauncherCard(
                 if (applet.isActive) {
                     OutlinedButton(onClick = onStop) { Text("Stop") }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PublishedUpdatesCard(
+    updatesState: HubUpdatesState,
+    onCheckUpdates: () -> Unit,
+    onPullApk: (repoKey: String) -> Unit,
+    onInstallApk: (repoKey: String) -> Unit,
+    onPullNextUpdate: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = Icons.Default.SystemUpdate,
+                        contentDescription = null,
+                        tint = if (updatesState.availableUpdateCount > 0) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text("Published App Updates", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = updatesState.summaryMessage
+                                ?: "Checks GitHub Releases & dist/*.apk and pulls APKs to your phone",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = onCheckUpdates,
+                    enabled = !updatesState.isCheckingAll
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (updatesState.isCheckingAll) "Checking..." else "Check Updates")
+                }
+                if (updatesState.installableCount > 0) {
+                    Button(onClick = onPullNextUpdate) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pull Latest")
+                    }
+                }
+            }
+
+            if (updatesState.isCheckingAll) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            updatesState.entries.forEachIndexed { idx, entry ->
+                if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                PublishedAppUpdateRow(
+                    entry = entry,
+                    onPullApk = { onPullApk(entry.spec.repoKey) },
+                    onInstallApk = { onInstallApk(entry.spec.repoKey) },
+                    onOpenSettings = onOpenSettings
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PublishedAppUpdateRow(
+    entry: AppUpdateEntry,
+    onPullApk: () -> Unit,
+    onInstallApk: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val badgeColor = when (entry.status) {
+        AppUpdateStatus.UPDATE_AVAILABLE -> Color(0xFF4ADE80)
+        AppUpdateStatus.DOWNLOADED -> Color(0xFF38BDF8)
+        AppUpdateStatus.NOT_INSTALLED -> Color(0xFFC084FC)
+        AppUpdateStatus.AUTH_REQUIRED -> Color(0xFFFBBF24)
+        AppUpdateStatus.ERROR -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    val badgeLabel = when (entry.status) {
+        AppUpdateStatus.UPDATE_AVAILABLE -> "UPDATE"
+        AppUpdateStatus.UP_TO_DATE -> "UP TO DATE"
+        AppUpdateStatus.NOT_INSTALLED -> "NOT INSTALLED"
+        AppUpdateStatus.DOWNLOADING -> "PULLING"
+        AppUpdateStatus.DOWNLOADED -> "READY"
+        AppUpdateStatus.AUTH_REQUIRED -> "PRIVATE"
+        AppUpdateStatus.NO_APK_PUBLISHED -> "NO APK"
+        AppUpdateStatus.CHECKING -> "CHECKING"
+        AppUpdateStatus.ERROR -> "ERROR"
+        AppUpdateStatus.IDLE -> if (entry.isInstalled) "INSTALLED" else "IDLE"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(entry.spec.displayName, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeColor
+                    )
+                }
+                Text(
+                    text = entry.statusDetail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(Modifier.width(8.dp))
+
+            when (entry.status) {
+                AppUpdateStatus.DOWNLOADING -> Unit
+                AppUpdateStatus.DOWNLOADED -> {
+                    Button(onClick = onInstallApk) {
+                        Text("Install")
+                    }
+                }
+                AppUpdateStatus.AUTH_REQUIRED -> {
+                    OutlinedButton(onClick = onOpenSettings) {
+                        Text("Add Token")
+                    }
+                }
+                AppUpdateStatus.UPDATE_AVAILABLE,
+                AppUpdateStatus.NOT_INSTALLED -> {
+                    FilledTonalButton(onClick = onPullApk) {
+                        Text("Pull APK")
+                    }
+                }
+                AppUpdateStatus.UP_TO_DATE -> {
+                    if (entry.remoteArtifact != null) {
+                        OutlinedButton(onClick = onPullApk) {
+                            Text("Re-Pull")
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        if (entry.status == AppUpdateStatus.DOWNLOADING) {
+            if (entry.downloadProgress > 0f) {
+                LinearProgressIndicator(
+                    progress = { entry.downloadProgress },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
         }
     }

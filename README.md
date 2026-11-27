@@ -24,7 +24,18 @@ Instead of juggling separate companion APKs that fight over Bluetooth SCO audio,
 | **Gemini Vision** | Exclusive | *"Open Vision"*, *"Ask Vision what brand this is"*, *"Start Gemini Live"* (supports voice escape via live transcript: *"End live session"* or *"Switch to groceries"*) |
 | **Keep Groceries** | Exclusive | *"Open Groceries"*, *"Shopping list"*, then *"What's next"*, *"Check off milk"*, *"Add oat milk"*, *"Scan this"* |
 | **Maps Bridge** | Ambient | *"Start Maps"*, *"Navigate to Trader Joe's"*, *"Repeat"*, *"ETA"*, *"Stop Maps"* |
-| **Global Hub Commands** | Always available | *"Switch to [app]"*, *"Close app"* / *"Go home"*, *"Stop everything"*, *"List apps"*, *"Status"* / *"Battery"* |
+| **Global Hub Commands** | Always available | *"Switch to [app]"*, *"Close app"* / *"Go home"*, *"Stop everything"*, *"List apps"*, *"Status"* / *"Battery"*, *"Check for updates"*, *"Pull updates"* |
+
+---
+
+## Built-In Published App Updater (Pull Latest APKs to Phone)
+
+**Meta Glasses Hub** automatically checks your published GitHub repositories (`meta-glasses-hub`, `gemini-vision-meta-glasses`, `meta-keep-groceries`, `meta-maps-bridge`, plus any auto-discovered or extra `owner/repo` entries in Settings):
+
+- Checks **both** latest **GitHub Releases** (`*.apk`) and tracked **`dist/*.apk`** commits on `main`, picking whichever is newer.
+- Downloads the latest APK directly onto your phone with live progress and opens Android's Package Installer via `FileProvider`.
+- Works out of the box for **public** repos (like `meta-glasses-hub`), and supports **private** repos when you add a GitHub Personal Access Token (`repo` / `contents:read`) in **Hub Settings**.
+- Voice triggers: say **"Check for updates"** or **"Pull updates"** (or **"Update [app name]"**) right from your glasses.
 
 ---
 

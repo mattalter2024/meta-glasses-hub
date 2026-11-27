@@ -53,6 +53,12 @@ fun HubSettingsSheet(
     var keepServerUrl by remember(settings) { mutableStateOf(settings.keepServerUrl) }
     var keepListTitle by remember(settings) { mutableStateOf(settings.keepListTitle) }
     var mapsOnlyWearing by remember(settings) { mutableStateOf(settings.mapsOnlySpeakWhenWearing) }
+    var githubOwner by remember(settings) { mutableStateOf(settings.githubOwner) }
+    var githubToken by remember(settings) { mutableStateOf(settings.githubToken) }
+    var showGitHubToken by remember { mutableStateOf(false) }
+    var autoDiscoverRepos by remember(settings) { mutableStateOf(settings.autoDiscoverGitHubApps) }
+    var autoCheckUpdates by remember(settings) { mutableStateOf(settings.autoCheckUpdatesOnLaunch) }
+    var extraUpdateRepos by remember(settings) { mutableStateOf(settings.extraUpdateRepos) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -206,6 +212,71 @@ fun HubSettingsSheet(
                 Switch(checked = mapsOnlyWearing, onCheckedChange = { mapsOnlyWearing = it })
             }
 
+            HorizontalDivider()
+
+            Text(
+                text = "Published App Updates (GitHub)",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            OutlinedTextField(
+                value = githubOwner,
+                onValueChange = { githubOwner = it },
+                label = { Text("GitHub Username / Org") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = githubToken,
+                onValueChange = { githubToken = it },
+                label = { Text("GitHub Token (Optional — needed for Private Repos)") },
+                singleLine = true,
+                visualTransformation = if (showGitHubToken) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    OutlinedButton(onClick = { showGitHubToken = !showGitHubToken }) {
+                        Text(if (showGitHubToken) "Hide" else "Show")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = extraUpdateRepos,
+                onValueChange = { extraUpdateRepos = it },
+                label = { Text("Extra Repos to Track (comma-separated, e.g. owner/repo)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-Discover Published Glasses Repos", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Automatically detects new Meta glasses repos under your GitHub account.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = autoDiscoverRepos, onCheckedChange = { autoDiscoverRepos = it })
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Check for Updates on Launch", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Checks GitHub Releases & dist/*.apk when Glasses Hub opens.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = autoCheckUpdates, onCheckedChange = { autoCheckUpdates = it })
+            }
+
             Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -227,7 +298,12 @@ fun HubSettingsSheet(
                                 liveVoice = liveVoice,
                                 keepServerUrl = keepServerUrl,
                                 keepListTitle = keepListTitle,
-                                mapsOnlySpeakWhenWearing = mapsOnlyWearing
+                                mapsOnlySpeakWhenWearing = mapsOnlyWearing,
+                                githubOwner = githubOwner,
+                                githubToken = githubToken,
+                                autoDiscoverGitHubApps = autoDiscoverRepos,
+                                autoCheckUpdatesOnLaunch = autoCheckUpdates,
+                                extraUpdateRepos = extraUpdateRepos
                             )
                         )
                         onDismiss()

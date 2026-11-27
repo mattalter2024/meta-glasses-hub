@@ -29,6 +29,12 @@ sealed interface HubCommand {
     /** Speak currently running apps + glasses battery & connection status. */
     data object SpeakStatus : HubCommand
 
+    /** Check GitHub for newer published APKs across all tracked Meta glasses apps. */
+    data object CheckUpdates : HubCommand
+
+    /** Pull/download the latest published APK (optionally targeting a specific app name) to the phone. */
+    data class PullUpdates(val targetAppHint: String? = null) : HubCommand
+
     /** Utterance wasn't a global Hub command (forward to active applet if one is running). */
     data class Unmatched(val cleanedUtterance: String) : HubCommand
 }
@@ -181,7 +187,17 @@ object HubVoiceRouter {
             }
         }
 
-        // 2. Global info commands
+        // 2. Global info & app-update commands
+        if (norm in setOf("check for updates", "check updates", "check app updates", "any updates", "check for app updates")) {
+            return HubCommand.CheckUpdates
+        }
+        val pullUpdateMatch = Regex("^(?:pull|download|install|get)\\s+(?:the\\s+)?(?:latest\\s+)?updates?(?:\\s+for\\s+(.+))?$").find(norm)
+            ?: Regex("^update\\s+(?:my\\s+|the\\s+)?(.+)$").find(norm)
+        if (pullUpdateMatch != null) {
+            val rawTarget = pullUpdateMatch.groupValues.getOrNull(1)?.trim().orEmpty()
+            val targetHint = rawTarget.takeIf { it.isNotEmpty() && it !in setOf("apps", "all apps", "everything", "all") }
+            return HubCommand.PullUpdates(targetHint)
+        }
         if (norm in listAppPhrases) {
             return HubCommand.ListApps
         }

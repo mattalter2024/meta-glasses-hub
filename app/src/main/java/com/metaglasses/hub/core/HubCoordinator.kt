@@ -22,6 +22,9 @@ import com.metaglasses.hub.core.data.HubSettings
 import com.metaglasses.hub.core.data.HubSettingsRepository
 import com.metaglasses.hub.core.data.WakeTriggerMode
 import com.metaglasses.hub.core.service.GlassesHubService
+import com.metaglasses.hub.core.updater.AppUpdateManager
+import com.metaglasses.hub.core.updater.AppUpdateStatus
+import com.metaglasses.hub.core.updater.HubUpdatesState
 import com.metaglasses.hub.core.voice.HubCommand
 import com.metaglasses.hub.core.voice.HubVoiceRouter
 import com.metaglasses.hub.core.wearables.HubGlassesStatus
@@ -37,6 +40,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -91,6 +95,9 @@ class HubCoordinator(private val context: Context) : GlassesHostRuntime {
             mapsApplet
         )
     )
+
+    val updateManager = AppUpdateManager(appContext) { _settings.value }
+    val updatesState: StateFlow<HubUpdatesState> = updateManager.state
 
     val wearablesManager = HubWearablesManager(
         context = appContext,
@@ -188,6 +195,9 @@ class HubCoordinator(private val context: Context) : GlassesHostRuntime {
         }
 
         logEvent("Hub", "Meta Glasses Hub initialized with ${registry.all().size} applets.")
+        if (_settings.value.autoCheckUpdatesOnLaunch) {
+            checkForUpdates(speakSummary = false)
+        }
     }
 
     fun onServiceRunningChanged(running: Boolean) {
@@ -217,15 +227,127 @@ class HubCoordinator(private val context: Context) : GlassesHostRuntime {
             HubMapsNotificationListenerService.isPermissionGranted(appContext)
         )
         audioEngine.refreshBluetoothRoute(activateSco = false)
+        updateManager.refreshLocalCatalogOnly()
         scope.launch { wearablesManager.refreshCameraPermission() }
     }
 
+    fun checkForUpdates(speakSummary: Boolean = false) {
+        scope.launch {
+            logEvent("Updates", "Checking published GitHub repos for latest APKs...")
+            val result = updateManager.checkAllUpdates()
+            result.summaryMessage?.let { logEvent("Updates", it) }
+
+            if (speakSummary) {
+                val updates = result.entries.filter { it.status == AppUpdateStatus.UPDATE_AVAILABLE }
+                val notInstalled = result.entries.filter { it.status == AppUpdateStatus.NOT_INSTALLED }
+                val spoken = when {
+                    updates.isNotEmpty() -> {
+                        val names = updates.joinToString(", ") { it.spec.displayName }
+                        "Found ${updates.size} app ${if (updates.size == 1) "update" else "updates"}: $names. Say pull updates to download to your phone."
+                    }
+                    notInstalled.isNotEmpty() -> {
+                        val names = notInstalled.joinToString(", ") { it.spec.displayName }
+                        "All installed apps are up to date. Published apps ready to pull: $names."
+                    }
+                    else -> "All published glasses apps are up to date."
+                }
+                speak(spoken, resumeListeningAfter = false)
+            }
+        }
+    }
+
+    fun pullAndInstallLatestApk(repoKey: String, speakProgress: Boolean = false) {
+        scope.launch {
+            val entry = updateManager.state.value.entries.firstOrNull { it.spec.repoKey == repoKey }
+            val name = entry?.spec?.displayName ?: repoKey
+            logEvent("Updates", "Pulling latest APK for $name...")
+            if (speakProgress) {
+                speak("Downloading the latest $name update to your phone.", resumeListeningAfter = false)
+            }
+
+            val res = updateManager.downloadLatestApk(repoKey)
+            res.fold(
+                onSuccess = { apkFile ->
+                    logEvent("Updates", "Downloaded ${apkFile.name} (${apkFile.length() / (1024 * 1024)} MB).")
+                    val launched = updateManager.launchApkInstaller(apkFile)
+                    if (!launched) {
+                        logEvent("Updates", "Enable 'Install unknown apps' for Glasses Hub to finish installing ${apkFile.name}.")
+                        if (speakProgress) {
+                            speak("Download complete. Allow unknown app installs on your phone to install $name.", resumeListeningAfter = false)
+                        }
+                    } else if (speakProgress) {
+                        speak("$name update downloaded and installer opened on your phone.", resumeListeningAfter = false)
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Download failed"
+                    logEvent("Updates", "Failed to pull $name: $msg")
+                    if (speakProgress) {
+                        speak("Couldn't download $name: $msg", resumeListeningAfter = false)
+                    }
+                }
+            )
+        }
+    }
+
+    fun installDownloadedApk(repoKey: String) {
+        val entry = updateManager.state.value.entries.firstOrNull { it.spec.repoKey == repoKey } ?: return
+        val path = entry.localApkPath ?: return
+        val file = File(path)
+        if (!file.exists()) {
+            pullAndInstallLatestApk(repoKey)
+            return
+        }
+        val launched = updateManager.launchApkInstaller(file)
+        if (!launched) {
+            logEvent("Updates", "Grant 'Install unknown apps' permission, then tap Install again.")
+        }
+    }
+
+    fun pullLatestUpdatesByVoice(targetHint: String?, speakProgress: Boolean = true) {
+        scope.launch {
+            var current = updateManager.state.value
+            if (current.entries.none { it.remoteArtifact != null }) {
+                current = updateManager.checkAllUpdates()
+            }
+
+            val targetEntry = if (!targetHint.isNullOrBlank()) {
+                val q = targetHint.lowercase()
+                current.entries.firstOrNull {
+                    it.spec.displayName.lowercase().contains(q) ||
+                        it.spec.repo.lowercase().contains(q) ||
+                        it.spec.id.lowercase() == q
+                }
+            } else {
+                current.entries.firstOrNull { it.status == AppUpdateStatus.UPDATE_AVAILABLE }
+                    ?: current.entries.firstOrNull { it.status == AppUpdateStatus.NOT_INSTALLED }
+                    ?: current.entries.firstOrNull { it.spec.isSelf && it.remoteArtifact != null }
+            }
+
+            if (targetEntry == null) {
+                if (speakProgress) {
+                    speak("No published updates are ready to pull right now.", resumeListeningAfter = false)
+                }
+                return@launch
+            }
+            pullAndInstallLatestApk(targetEntry.spec.repoKey, speakProgress = speakProgress)
+        }
+    }
+
     fun saveSettings(newSettings: HubSettings) {
+        val repoConfigChanged = newSettings.githubOwner != _settings.value.githubOwner ||
+            newSettings.githubToken != _settings.value.githubToken ||
+            newSettings.extraUpdateRepos != _settings.value.extraUpdateRepos ||
+            newSettings.autoDiscoverGitHubApps != _settings.value.autoDiscoverGitHubApps
         settingsRepo.save(newSettings)
         _settings.value = newSettings
         audioEngine.setSpeechRate(newSettings.speechRate)
         if (_activeExclusiveAppletId.value == null && _isHubServiceRunning.value) {
             restoreStandbyListeningIfAppropriate()
+        }
+        updateManager.refreshLocalCatalogOnly()
+        if (repoConfigChanged) {
+            checkForUpdates(speakSummary = false)
         }
         logEvent("Settings", "Updated Hub settings (Wake: ${newSettings.wakeMode.label}).")
     }
@@ -407,6 +529,10 @@ class HubCoordinator(private val context: Context) : GlassesHostRuntime {
             }
 
             HubCommand.SpeakStatus -> speakHubStatus()
+
+            HubCommand.CheckUpdates -> checkForUpdates(speakSummary = true)
+
+            is HubCommand.PullUpdates -> pullLatestUpdatesByVoice(command.targetAppHint, speakProgress = true)
 
             is HubCommand.Unmatched -> {
                 if (activeExcl != null) {

@@ -35,10 +35,17 @@ data class HubSettings(
     // Maps Bridge
     val mapsOnlySpeakWhenWearing: Boolean = false,
     val mapsAnnounceApproachThresholds: Boolean = true,
-    val mapsPlayPreCueChime: Boolean = true
+    val mapsPlayPreCueChime: Boolean = true,
+    // Published App Updates (GitHub)
+    val githubOwner: String = DEFAULT_GITHUB_OWNER,
+    val githubToken: String = "",
+    val autoDiscoverGitHubApps: Boolean = true,
+    val autoCheckUpdatesOnLaunch: Boolean = true,
+    val extraUpdateRepos: String = ""
 ) {
     companion object {
         const val DEFAULT_WAKE_PHRASE = "hey glasses"
+        const val DEFAULT_GITHUB_OWNER = "mattalter2024"
         const val DEFAULT_QA_MODEL = "gemini-4-hydrogen"
         const val DEFAULT_LIVE_MODEL = "gemini-3.8-live"
         const val DEFAULT_LIVE_VOICE = "Puck"
@@ -98,7 +105,13 @@ class HubSettingsRepository(context: Context) {
             keepMinConfidence = prefs.getFloat(KEY_KEEP_MIN_CONF, 0.70f).coerceIn(0.5f, 0.95f),
             mapsOnlySpeakWhenWearing = prefs.getBoolean(KEY_MAPS_WEARING_ONLY, false),
             mapsAnnounceApproachThresholds = prefs.getBoolean(KEY_MAPS_THRESHOLDS, true),
-            mapsPlayPreCueChime = prefs.getBoolean(KEY_MAPS_CHIME, true)
+            mapsPlayPreCueChime = prefs.getBoolean(KEY_MAPS_CHIME, true),
+            githubOwner = prefs.getString(KEY_GITHUB_OWNER, HubSettings.DEFAULT_GITHUB_OWNER)
+                ?.trim().orEmpty().ifEmpty { HubSettings.DEFAULT_GITHUB_OWNER },
+            githubToken = prefs.getString(KEY_GITHUB_TOKEN, "")?.trim().orEmpty(),
+            autoDiscoverGitHubApps = prefs.getBoolean(KEY_AUTO_DISCOVER_REPOS, true),
+            autoCheckUpdatesOnLaunch = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
+            extraUpdateRepos = prefs.getString(KEY_EXTRA_UPDATE_REPOS, "")?.trim().orEmpty()
         )
     }
 
@@ -121,6 +134,11 @@ class HubSettingsRepository(context: Context) {
             .putBoolean(KEY_MAPS_WEARING_ONLY, settings.mapsOnlySpeakWhenWearing)
             .putBoolean(KEY_MAPS_THRESHOLDS, settings.mapsAnnounceApproachThresholds)
             .putBoolean(KEY_MAPS_CHIME, settings.mapsPlayPreCueChime)
+            .putString(KEY_GITHUB_OWNER, settings.githubOwner.trim().ifEmpty { HubSettings.DEFAULT_GITHUB_OWNER })
+            .putString(KEY_GITHUB_TOKEN, settings.githubToken.trim())
+            .putBoolean(KEY_AUTO_DISCOVER_REPOS, settings.autoDiscoverGitHubApps)
+            .putBoolean(KEY_AUTO_CHECK_UPDATES, settings.autoCheckUpdatesOnLaunch)
+            .putString(KEY_EXTRA_UPDATE_REPOS, settings.extraUpdateRepos.trim())
             .apply()
     }
 
@@ -143,5 +161,10 @@ class HubSettingsRepository(context: Context) {
         const val KEY_MAPS_WEARING_ONLY = "maps_wearing_only"
         const val KEY_MAPS_THRESHOLDS = "maps_thresholds"
         const val KEY_MAPS_CHIME = "maps_chime"
+        const val KEY_GITHUB_OWNER = "github_owner"
+        const val KEY_GITHUB_TOKEN = "github_token"
+        const val KEY_AUTO_DISCOVER_REPOS = "auto_discover_repos"
+        const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        const val KEY_EXTRA_UPDATE_REPOS = "extra_update_repos"
     }
 }

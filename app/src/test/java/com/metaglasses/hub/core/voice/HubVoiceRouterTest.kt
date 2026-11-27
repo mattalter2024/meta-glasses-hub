@@ -115,4 +115,20 @@ class HubVoiceRouterTest {
         assertNull(HubVoiceRouter.extractAfterWakePhrase("what time is dinner", "hey glasses"))
         assertEquals("open vision", HubVoiceRouter.extractAfterWakePhrase("jarvis open vision", "jarvis"))
     }
+
+    @Test
+    fun parsesVoiceUpdateCheckAndPullCommands() {
+        assertEquals(
+            HubCommand.CheckUpdates,
+            HubVoiceRouter.parseCommand("Hey glasses check for updates", defaultApplets)
+        )
+        assertEquals(
+            HubCommand.PullUpdates(null),
+            HubVoiceRouter.parseCommand("Pull latest updates", defaultApplets)
+        )
+        assertEquals(
+            HubCommand.PullUpdates("gemini vision"),
+            HubVoiceRouter.parseCommand("Update Gemini Vision", defaultApplets)
+        )
+    }
 }
