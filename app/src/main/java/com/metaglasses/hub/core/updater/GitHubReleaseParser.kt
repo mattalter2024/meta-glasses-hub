@@ -56,6 +56,7 @@ object GitHubReleaseParser {
             sizeBytes = bestApk.optLong("size", 0L),
             updatedAtEpochMs = parseIsoToEpochMs(publishedIso),
             updatedAtIso = publishedIso,
+            releaseTag = tagName,
             releaseNotes = notes,
             isApiAssetDownload = useApiUrl
         )
@@ -131,6 +132,8 @@ object GitHubReleaseParser {
 
     /**
      * Chooses the fresher artifact when a repo has both a GitHub Release APK and a tracked `dist` APK.
+     * If a Release asset has the exact same byte size as the tracked `dist` APK, preserves `dist`'s
+     * Git Blob SHA-1 so exact installed-APK verification works cleanly.
      */
     fun pickNewestArtifact(
         releaseArtifact: RemoteApkArtifact?,
@@ -138,25 +141,102 @@ object GitHubReleaseParser {
     ): RemoteApkArtifact? {
         if (releaseArtifact == null) return distArtifact
         if (distArtifact == null) return releaseArtifact
-        return if (releaseArtifact.updatedAtEpochMs >= distArtifact.updatedAtEpochMs) {
+
+        val releaseWithSha = if (releaseArtifact.gitBlobSha == null &&
+            distArtifact.gitBlobSha != null &&
+            releaseArtifact.sizeBytes > 0L &&
+            releaseArtifact.sizeBytes == distArtifact.sizeBytes
+        ) {
+            releaseArtifact.copy(gitBlobSha = distArtifact.gitBlobSha)
+        } else {
             releaseArtifact
+        }
+
+        return if (releaseWithSha.updatedAtEpochMs >= distArtifact.updatedAtEpochMs) {
+            releaseWithSha
         } else {
             distArtifact
         }
     }
 
     /**
+     * Computes Git's standard blob object SHA-1 (`SHA-1("blob <size>\0" + bytes)`) in pure Kotlin/JVM
+     * so we can compare an installed Android `base.apk` directly against GitHub's `contents/dist` SHA.
+     */
+    fun computeGitBlobSha1(bytes: ByteArray): String {
+        val md = java.security.MessageDigest.getInstance("SHA-1")
+        val header = "blob ${bytes.size}\u0000".toByteArray(Charsets.UTF_8)
+        md.update(header)
+        md.update(bytes)
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun normalizeVersionLabel(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return raw.trim()
+            .lowercase(Locale.US)
+            .removePrefix("v")
+            .substringBefore("-")
+            .substringBefore("+")
+            .trim()
+    }
+
+    /**
      * Determines whether [remote] is newer than what is currently installed on the phone.
+     *
+     * Priority order (immune to PC-vs-phone clock skew and works regardless of whether an APK was
+     * installed via Glasses Hub, ADB, or browser):
+     *  1. Exact Git Blob SHA-1 match against the installed `base.apk`
+     *  2. Exact GitHub Release tag vs installed `versionName` + APK byte size match
+     *  3. Exact installed APK byte size + recorded remote ID match
+     *  4. Timestamp fallback only when neither hash nor release tag/size can decide
      */
     fun evaluateUpdateStatus(
         isInstalled: Boolean,
-        installedLastUpdateMs: Long,
-        lastRecordedRemoteId: String?,
+        installedVersionName: String? = null,
+        installedApkSizeBytes: Long = 0L,
+        installedApkGitBlobSha: String? = null,
+        installedLastUpdateMs: Long = 0L,
+        lastRecordedRemoteId: String? = null,
         remote: RemoteApkArtifact?
     ): AppUpdateStatus {
         if (remote == null) return AppUpdateStatus.NO_APK_PUBLISHED
         if (!isInstalled) return AppUpdateStatus.NOT_INSTALLED
 
+        // 1. Exact Git Blob SHA-1 verification against installed base.apk
+        if (!installedApkGitBlobSha.isNullOrBlank() && !remote.gitBlobSha.isNullOrBlank()) {
+            return if (installedApkGitBlobSha.equals(remote.gitBlobSha, ignoreCase = true)) {
+                AppUpdateStatus.UP_TO_DATE
+            } else {
+                AppUpdateStatus.UPDATE_AVAILABLE
+            }
+        }
+
+        // 2. GitHub Release versionName + byte size verification
+        if (remote.source == ArtifactSource.GITHUB_RELEASE) {
+            val remoteVer = normalizeVersionLabel(remote.releaseTag ?: remote.shortVersionLabel)
+            val localVer = normalizeVersionLabel(installedVersionName)
+            if (remoteVer.isNotEmpty() && localVer.isNotEmpty()) {
+                if (remoteVer == localVer) {
+                    return if (remote.sizeBytes > 0L && installedApkSizeBytes > 0L && installedApkSizeBytes != remote.sizeBytes) {
+                        AppUpdateStatus.UPDATE_AVAILABLE
+                    } else {
+                        AppUpdateStatus.UP_TO_DATE
+                    }
+                }
+                val cmp = compareSemver(remoteVer, localVer)
+                if (cmp != null) {
+                    return if (cmp > 0) AppUpdateStatus.UPDATE_AVAILABLE else AppUpdateStatus.UP_TO_DATE
+                }
+            }
+        }
+
+        // 3. Exact APK byte size match when version wasn't decisive (e.g., release asset without matching tag)
+        if (remote.sizeBytes > 0L && installedApkSizeBytes > 0L && installedApkSizeBytes == remote.sizeBytes) {
+            return AppUpdateStatus.UP_TO_DATE
+        }
+
+        // 4. Previously recorded installed remote ID
         if (!lastRecordedRemoteId.isNullOrBlank()) {
             return if (lastRecordedRemoteId == remote.versionTagOrSha) {
                 AppUpdateStatus.UP_TO_DATE
@@ -165,13 +245,24 @@ object GitHubReleaseParser {
             }
         }
 
-        // First check for an app installed externally (e.g. via ADB): compare remote push time vs install time
-        // Allow a 2-minute buffer for build-to-push clock/upload delay.
+        // 5. Last-resort timestamp fallback (2-minute grace window)
         return if (remote.updatedAtEpochMs > installedLastUpdateMs + 120_000L) {
             AppUpdateStatus.UPDATE_AVAILABLE
         } else {
             AppUpdateStatus.UP_TO_DATE
         }
+    }
+
+    private fun compareSemver(a: String, b: String): Int? {
+        val partsA = a.split(".").map { it.toIntOrNull() ?: return null }
+        val partsB = b.split(".").map { it.toIntOrNull() ?: return null }
+        val maxLen = maxOf(partsA.size, partsB.size)
+        for (i in 0 until maxLen) {
+            val va = partsA.getOrElse(i) { 0 }
+            val vb = partsB.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
     }
 
     /**

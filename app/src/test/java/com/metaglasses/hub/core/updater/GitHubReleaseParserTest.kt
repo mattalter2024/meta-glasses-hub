@@ -101,32 +101,91 @@ class GitHubReleaseParserTest {
 
     @Test
     fun evaluatesInstalledVsRemoteUpdateStatus() {
-        val remote = RemoteApkArtifact(
+        val remoteDist = RemoteApkArtifact(
             source = ArtifactSource.DIST_BRANCH,
             fileName = "app-debug.apk",
             downloadUrl = "https://example.com/app.apk",
             versionTagOrSha = "sha_new:c2",
             shortVersionLabel = "main@c2",
             sizeBytes = 1024,
-            updatedAtEpochMs = 10_000_000L,
-            updatedAtIso = ""
+            updatedAtEpochMs = 99_999_999_999_999L, // Future clock skew!
+            updatedAtIso = "",
+            gitBlobSha = "f5fce3ca1cad3b96ab4207a67a8cad5e860ebf25"
         )
 
+        // Not installed
         assertEquals(
             AppUpdateStatus.NOT_INSTALLED,
-            GitHubReleaseParser.evaluateUpdateStatus(false, 0L, null, remote)
+            GitHubReleaseParser.evaluateUpdateStatus(isInstalled = false, remote = remoteDist)
+        )
+
+        // Exact Git Blob SHA-1 match -> UP_TO_DATE even with extreme clock skew & no recorded prefs!
+        assertEquals(
+            AppUpdateStatus.UP_TO_DATE,
+            GitHubReleaseParser.evaluateUpdateStatus(
+                isInstalled = true,
+                installedVersionName = "1.0.5",
+                installedApkSizeBytes = 1024,
+                installedApkGitBlobSha = "f5fce3ca1cad3b96ab4207a67a8cad5e860ebf25",
+                installedLastUpdateMs = 1_000L,
+                lastRecordedRemoteId = null,
+                remote = remoteDist
+            )
+        )
+
+        // Different Git Blob SHA-1 -> UPDATE_AVAILABLE even if recorded prefs claimed old match
+        assertEquals(
+            AppUpdateStatus.UPDATE_AVAILABLE,
+            GitHubReleaseParser.evaluateUpdateStatus(
+                isInstalled = true,
+                installedVersionName = "1.0.5",
+                installedApkSizeBytes = 1024,
+                installedApkGitBlobSha = "0000000000000000000000000000000000000000",
+                installedLastUpdateMs = 99_999_999_999_999L,
+                lastRecordedRemoteId = "sha_new:c2",
+                remote = remoteDist
+            )
+        )
+
+        // GitHub Release with matching tag & size -> UP_TO_DATE even with clock skew
+        val remoteRelease = RemoteApkArtifact(
+            source = ArtifactSource.GITHUB_RELEASE,
+            fileName = "gemini-vision-debug.apk",
+            downloadUrl = "https://example.com/rel.apk",
+            versionTagOrSha = "v1.0.5:99",
+            shortVersionLabel = "v1.0.5",
+            sizeBytes = 84_820_852L,
+            updatedAtEpochMs = 99_999_999_999_999L,
+            updatedAtIso = "",
+            releaseTag = "v1.0.5"
         )
         assertEquals(
             AppUpdateStatus.UP_TO_DATE,
-            GitHubReleaseParser.evaluateUpdateStatus(true, 10_000_000L, "sha_new:c2", remote)
+            GitHubReleaseParser.evaluateUpdateStatus(
+                isInstalled = true,
+                installedVersionName = "1.0.5",
+                installedApkSizeBytes = 84_820_852L,
+                installedLastUpdateMs = 1_000L,
+                remote = remoteRelease
+            )
         )
+
+        // Newer release tag -> UPDATE_AVAILABLE
+        val newerRelease = remoteRelease.copy(releaseTag = "v1.0.6", shortVersionLabel = "v1.0.6")
         assertEquals(
             AppUpdateStatus.UPDATE_AVAILABLE,
-            GitHubReleaseParser.evaluateUpdateStatus(true, 10_000_000L, "sha_old:c1", remote)
+            GitHubReleaseParser.evaluateUpdateStatus(
+                isInstalled = true,
+                installedVersionName = "1.0.5",
+                installedApkSizeBytes = 84_820_852L,
+                remote = newerRelease
+            )
         )
+
+        // Canonical git blob sha1 check ("hello" -> b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0)
         assertEquals(
-            AppUpdateStatus.UPDATE_AVAILABLE,
-            GitHubReleaseParser.evaluateUpdateStatus(true, 1_000_000L, null, remote)
+            "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0",
+            GitHubReleaseParser.computeGitBlobSha1("hello".toByteArray())
         )
     }
 

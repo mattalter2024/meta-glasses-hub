@@ -227,8 +227,10 @@ class HubCoordinator(private val context: Context) : GlassesHostRuntime {
             HubMapsNotificationListenerService.isPermissionGranted(appContext)
         )
         audioEngine.refreshBluetoothRoute(activateSco = false)
-        updateManager.refreshLocalCatalogOnly()
-        scope.launch { wearablesManager.refreshCameraPermission() }
+        scope.launch {
+            updateManager.reverifyInstalledStatuses()
+            wearablesManager.refreshCameraPermission()
+        }
     }
 
     fun checkForUpdates(speakSummary: Boolean = false) {

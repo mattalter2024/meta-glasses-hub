@@ -19,11 +19,14 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -52,6 +55,9 @@ class AppUpdateManager(
 
     private val _state = MutableStateFlow(HubUpdatesState())
     val state: StateFlow<HubUpdatesState> = _state.asStateFlow()
+
+    // Cache of "<publicSourceDir>:<lastUpdateTime>:<size>" -> Git Blob SHA-1 hex
+    private val apkBlobShaCache = ConcurrentHashMap<String, String>()
 
     init {
         refreshLocalCatalogOnly()
@@ -123,16 +129,98 @@ class AppUpdateManager(
         val existingByKey = _state.value.entries.associateBy { it.spec.repoKey }
         val entries = buildBaseCatalog().map { spec ->
             val existing = existingByKey[spec.repoKey]
-            val pkg = queryInstalledPackage(spec.packageName)
+            val effectivePkgName = spec.packageName ?: prefs.getString(discoveredPkgKeyFor(spec.repoKey), null)
+            val pkg = queryInstalledPackage(effectivePkgName)
+            val apkSize = pkg?.applicationInfo?.publicSourceDir?.let { File(it).length() } ?: 0L
             (existing ?: AppUpdateEntry(spec = spec)).copy(
-                spec = spec,
+                spec = spec.copy(packageName = effectivePkgName),
                 isInstalled = pkg != null,
                 installedVersionName = pkg?.versionName,
                 installedVersionCode = pkg?.let { versionCodeOf(it) },
+                installedApkSizeBytes = apkSize,
                 installedLastUpdateMs = pkg?.lastUpdateTime ?: 0L
             )
         }
         _state.update { it.copy(entries = entries) }
+    }
+
+    /**
+     * Re-checks installed packages & computes exact Git Blob SHA-1 of each installed APK on IO
+     * (called automatically on MainActivity.onResume after Android's Package Installer finishes).
+     */
+    suspend fun reverifyInstalledStatuses() = withContext(Dispatchers.IO) {
+        val currentEntries = _state.value.entries
+        if (currentEntries.isEmpty()) return@withContext
+
+        val refreshed = currentEntries.map { entry ->
+            if (entry.status == AppUpdateStatus.DOWNLOADING || entry.status == AppUpdateStatus.CHECKING) {
+                return@map entry
+            }
+            val effectivePkgName = entry.spec.packageName
+                ?: prefs.getString(discoveredPkgKeyFor(entry.spec.repoKey), null)
+            val installed = inspectInstalledApk(effectivePkgName)
+            val remote = entry.remoteArtifact
+            if (remote == null) {
+                return@map entry.copy(
+                    spec = entry.spec.copy(packageName = effectivePkgName),
+                    isInstalled = installed.isInstalled,
+                    installedVersionName = installed.versionName,
+                    installedVersionCode = installed.versionCode,
+                    installedApkSizeBytes = installed.apkSizeBytes,
+                    installedApkGitBlobSha = installed.gitBlobSha,
+                    installedLastUpdateMs = installed.lastUpdateMs
+                )
+            }
+
+            val recordedId = prefs.getString(prefKeyFor(entry.spec.repoKey), null)
+            val evaluated = GitHubReleaseParser.evaluateUpdateStatus(
+                isInstalled = installed.isInstalled,
+                installedVersionName = installed.versionName,
+                installedApkSizeBytes = installed.apkSizeBytes,
+                installedApkGitBlobSha = installed.gitBlobSha,
+                installedLastUpdateMs = installed.lastUpdateMs,
+                lastRecordedRemoteId = recordedId,
+                remote = remote
+            )
+
+            // If user already downloaded an APK locally and hasn't installed it yet, keep READY button
+            val finalStatus = if (evaluated != AppUpdateStatus.UP_TO_DATE &&
+                entry.status == AppUpdateStatus.DOWNLOADED &&
+                !entry.localApkPath.isNullOrBlank() &&
+                File(entry.localApkPath).exists()
+            ) {
+                AppUpdateStatus.DOWNLOADED
+            } else {
+                evaluated
+            }
+
+            if (finalStatus == AppUpdateStatus.UP_TO_DATE) {
+                prefs.edit().putString(prefKeyFor(entry.spec.repoKey), remote.versionTagOrSha).apply()
+            }
+
+            entry.copy(
+                spec = entry.spec.copy(packageName = effectivePkgName),
+                status = finalStatus,
+                isInstalled = installed.isInstalled,
+                installedVersionName = installed.versionName,
+                installedVersionCode = installed.versionCode,
+                installedApkSizeBytes = installed.apkSizeBytes,
+                installedApkGitBlobSha = installed.gitBlobSha,
+                installedLastUpdateMs = installed.lastUpdateMs,
+                statusDetail = if (finalStatus == AppUpdateStatus.DOWNLOADED) {
+                    entry.statusDetail
+                } else {
+                    buildStatusDetail(finalStatus, remote, installed.versionName)
+                }
+            )
+        }
+
+        _state.update { cur ->
+            cur.copy(
+                entries = refreshed,
+                summaryMessage = if (cur.lastCheckedTimeLabel != null) buildSummaryMessage(refreshed) else cur.summaryMessage
+            )
+        }
     }
 
     suspend fun checkAllUpdates(): HubUpdatesState = withContext(Dispatchers.IO) {
@@ -174,26 +262,28 @@ class AppUpdateManager(
             entry
         }
 
-        val updatesAvail = updatedEntries.count { it.status == AppUpdateStatus.UPDATE_AVAILABLE }
-        val notInstalled = updatedEntries.count { it.status == AppUpdateStatus.NOT_INSTALLED }
-        val authNeeded = updatedEntries.count { it.status == AppUpdateStatus.AUTH_REQUIRED }
+        val finalState = HubUpdatesState(
+            isCheckingAll = false,
+            lastCheckedTimeLabel = timeFmt.format(Date()),
+            entries = updatedEntries,
+            summaryMessage = buildSummaryMessage(updatedEntries)
+        )
+        _state.value = finalState
+        finalState
+    }
 
-        val summary = buildString {
-            append("Checked ${updatedEntries.size} repos")
+    private fun buildSummaryMessage(entries: List<AppUpdateEntry>): String {
+        val updatesAvail = entries.count { it.status == AppUpdateStatus.UPDATE_AVAILABLE }
+        val notInstalled = entries.count { it.status == AppUpdateStatus.NOT_INSTALLED }
+        val authNeeded = entries.count { it.status == AppUpdateStatus.AUTH_REQUIRED }
+
+        return buildString {
+            append("Checked ${entries.size} repos")
             if (updatesAvail > 0) append(" • $updatesAvail update${if (updatesAvail == 1) "" else "s"} ready")
             if (notInstalled > 0) append(" • $notInstalled available to install")
             if (updatesAvail == 0 && notInstalled == 0 && authNeeded == 0) append(" • All up to date")
             if (authNeeded > 0) append(" • $authNeeded private (add GitHub token)")
         }
-
-        val finalState = HubUpdatesState(
-            isCheckingAll = false,
-            lastCheckedTimeLabel = timeFmt.format(Date()),
-            entries = updatedEntries,
-            summaryMessage = summary
-        )
-        _state.value = finalState
-        finalState
     }
 
     private fun discoverAdditionalRepos(
@@ -211,11 +301,13 @@ class AppUpdateManager(
     }
 
     private fun checkSingleRepo(spec: PublishedAppSpec, token: String?): AppUpdateEntry {
-        val pkg = queryInstalledPackage(spec.packageName)
-        val installed = pkg != null
-        val installedUpdatedMs = pkg?.lastUpdateTime ?: 0L
-        val versionName = pkg?.versionName
-        val versionCode = pkg?.let { versionCodeOf(it) }
+        val effectivePkgName = spec.packageName ?: prefs.getString(discoveredPkgKeyFor(spec.repoKey), null)
+        val effectiveSpec = spec.copy(packageName = effectivePkgName)
+        val installedInfo = inspectInstalledApk(effectivePkgName)
+        val installed = installedInfo.isInstalled
+        val installedUpdatedMs = installedInfo.lastUpdateMs
+        val versionName = installedInfo.versionName
+        val versionCode = installedInfo.versionCode
 
         // 1. Check latest GitHub Release
         val releaseResp = fetchGitHubJson(
@@ -263,6 +355,7 @@ class AppUpdateManager(
                     sizeBytes = listing.sizeBytes,
                     updatedAtEpochMs = commit?.epochMs ?: 0L,
                     updatedAtIso = commit?.dateIso.orEmpty(),
+                    gitBlobSha = listing.sha,
                     releaseNotes = commit?.message?.ifBlank { null },
                     isApiAssetDownload = !token.isNullOrBlank() || listing.downloadUrl.isBlank()
                 )
@@ -276,38 +369,46 @@ class AppUpdateManager(
             val repoCheck = fetchGitHubJson("https://api.github.com/repos/${spec.owner}/${spec.repo}", token)
             return when {
                 repoCheck == null -> AppUpdateEntry(
-                    spec = spec,
+                    spec = effectiveSpec,
                     status = AppUpdateStatus.ERROR,
                     isInstalled = installed,
                     installedVersionName = versionName,
                     installedVersionCode = versionCode,
+                    installedApkSizeBytes = installedInfo.apkSizeBytes,
+                    installedApkGitBlobSha = installedInfo.gitBlobSha,
                     installedLastUpdateMs = installedUpdatedMs,
                     statusDetail = "Network error checking GitHub"
                 )
                 repoCheck.code == 401 || repoCheck.code == 403 || (repoCheck.code == 404 && token.isNullOrBlank()) -> AppUpdateEntry(
-                    spec = spec,
+                    spec = effectiveSpec,
                     status = AppUpdateStatus.AUTH_REQUIRED,
                     isInstalled = installed,
                     installedVersionName = versionName,
                     installedVersionCode = versionCode,
+                    installedApkSizeBytes = installedInfo.apkSizeBytes,
+                    installedApkGitBlobSha = installedInfo.gitBlobSha,
                     installedLastUpdateMs = installedUpdatedMs,
                     statusDetail = "Private repo — add GitHub token in Settings to check & pull"
                 )
                 repoCheck.code == 404 -> AppUpdateEntry(
-                    spec = spec,
+                    spec = effectiveSpec,
                     status = AppUpdateStatus.ERROR,
                     isInstalled = installed,
                     installedVersionName = versionName,
                     installedVersionCode = versionCode,
+                    installedApkSizeBytes = installedInfo.apkSizeBytes,
+                    installedApkGitBlobSha = installedInfo.gitBlobSha,
                     installedLastUpdateMs = installedUpdatedMs,
                     statusDetail = "Repository not found (${spec.owner}/${spec.repo})"
                 )
                 else -> AppUpdateEntry(
-                    spec = spec,
+                    spec = effectiveSpec,
                     status = AppUpdateStatus.NO_APK_PUBLISHED,
                     isInstalled = installed,
                     installedVersionName = versionName,
                     installedVersionCode = versionCode,
+                    installedApkSizeBytes = installedInfo.apkSizeBytes,
+                    installedApkGitBlobSha = installedInfo.gitBlobSha,
                     installedLastUpdateMs = installedUpdatedMs,
                     statusDetail = "No APK found in dist/ or GitHub Releases yet"
                 )
@@ -317,17 +418,43 @@ class AppUpdateManager(
         val recordedId = prefs.getString(prefKeyFor(spec.repoKey), null)
         val status = GitHubReleaseParser.evaluateUpdateStatus(
             isInstalled = installed,
+            installedVersionName = versionName,
+            installedApkSizeBytes = installedInfo.apkSizeBytes,
+            installedApkGitBlobSha = installedInfo.gitBlobSha,
             installedLastUpdateMs = installedUpdatedMs,
             lastRecordedRemoteId = recordedId,
             remote = newest
         )
 
+        if (status == AppUpdateStatus.UP_TO_DATE) {
+            prefs.edit().putString(prefKeyFor(spec.repoKey), newest.versionTagOrSha).apply()
+        }
+
+        return AppUpdateEntry(
+            spec = effectiveSpec,
+            status = status,
+            isInstalled = installed,
+            installedVersionName = versionName,
+            installedVersionCode = versionCode,
+            installedApkSizeBytes = installedInfo.apkSizeBytes,
+            installedApkGitBlobSha = installedInfo.gitBlobSha,
+            installedLastUpdateMs = installedUpdatedMs,
+            remoteArtifact = newest,
+            statusDetail = buildStatusDetail(status, newest, versionName)
+        )
+    }
+
+    private fun buildStatusDetail(
+        status: AppUpdateStatus,
+        newest: RemoteApkArtifact,
+        installedVersionName: String?
+    ): String {
         val sizeMb = if (newest.sizeBytes > 0) {
             String.format(Locale.US, "%.1f MB", newest.sizeBytes / (1024.0 * 1024.0))
         } else {
             ""
         }
-        val detail = when (status) {
+        return when (status) {
             AppUpdateStatus.UPDATE_AVAILABLE -> buildString {
                 append("Update ready: ${newest.shortVersionLabel}")
                 if (sizeMb.isNotEmpty()) append(" ($sizeMb)")
@@ -339,22 +466,11 @@ class AppUpdateManager(
             }
             AppUpdateStatus.UP_TO_DATE -> buildString {
                 append("Up to date (${newest.shortVersionLabel}")
-                if (!versionName.isNullOrBlank()) append(", v$versionName")
+                if (!installedVersionName.isNullOrBlank()) append(", v$installedVersionName")
                 append(")")
             }
             else -> newest.shortVersionLabel
         }
-
-        return AppUpdateEntry(
-            spec = spec,
-            status = status,
-            isInstalled = installed,
-            installedVersionName = versionName,
-            installedVersionCode = versionCode,
-            installedLastUpdateMs = installedUpdatedMs,
-            remoteArtifact = newest,
-            statusDetail = detail
-        )
     }
 
     /**
@@ -474,10 +590,26 @@ class AppUpdateManager(
                 }
             }
 
-            prefs.edit().putString(prefKeyFor(entry.spec.repoKey), artifact.versionTagOrSha).apply()
+            // Extract packageName from downloaded APK so even newly discovered repos get exact install verification
+            val archivePkgName = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    appContext.packageManager.getPackageArchiveInfo(
+                        targetFile.absolutePath,
+                        PackageManager.PackageInfoFlags.of(0L)
+                    )?.packageName
+                } else {
+                    @Suppress("DEPRECATION")
+                    appContext.packageManager.getPackageArchiveInfo(targetFile.absolutePath, 0)?.packageName
+                }
+            }.getOrNull()
+
+            if (!archivePkgName.isNullOrBlank() && entry.spec.packageName.isNullOrBlank()) {
+                prefs.edit().putString(discoveredPkgKeyFor(entry.spec.repoKey), archivePkgName).apply()
+            }
 
             updateSingleEntry(
                 entry.copy(
+                    spec = entry.spec.copy(packageName = entry.spec.packageName ?: archivePkgName),
                     status = AppUpdateStatus.DOWNLOADED,
                     downloadProgress = 1f,
                     downloadedBytes = targetFile.length(),
@@ -579,7 +711,62 @@ class AppUpdateManager(
         }
     }
 
+    private data class InstalledApkInfo(
+        val isInstalled: Boolean = false,
+        val versionName: String? = null,
+        val versionCode: Long? = null,
+        val apkSizeBytes: Long = 0L,
+        val gitBlobSha: String? = null,
+        val lastUpdateMs: Long = 0L
+    )
+
+    private fun inspectInstalledApk(packageName: String?): InstalledApkInfo {
+        val pkg = queryInstalledPackage(packageName) ?: return InstalledApkInfo()
+        val sourcePath = pkg.applicationInfo?.publicSourceDir
+        val apkFile = sourcePath?.let { File(it) }?.takeIf { it.exists() && it.canRead() }
+        val apkSize = apkFile?.length() ?: 0L
+        val blobSha = if (apkFile != null && apkSize > 0L) {
+            val cacheKey = "${apkFile.absolutePath}:${pkg.lastUpdateTime}:$apkSize"
+            apkBlobShaCache[cacheKey] ?: computeStreamingGitBlobSha1(apkFile)?.also {
+                apkBlobShaCache[cacheKey] = it
+            }
+        } else {
+            null
+        }
+        return InstalledApkInfo(
+            isInstalled = true,
+            versionName = pkg.versionName,
+            versionCode = versionCodeOf(pkg),
+            apkSizeBytes = apkSize,
+            gitBlobSha = blobSha,
+            lastUpdateMs = pkg.lastUpdateTime
+        )
+    }
+
+    /**
+     * Streams `base.apk` in 64 KB chunks to compute Git's exact blob SHA-1 (`SHA-1("blob <size>\0" + bytes)`)
+     * without loading the 80 MB APK into RAM.
+     */
+    private fun computeStreamingGitBlobSha1(file: File): String? {
+        return runCatching {
+            val md = MessageDigest.getInstance("SHA-1")
+            val header = "blob ${file.length()}\u0000".toByteArray(Charsets.UTF_8)
+            md.update(header)
+            val buf = ByteArray(64 * 1024)
+            FileInputStream(file).use { input ->
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    md.update(buf, 0, read)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+    }
+
     private fun prefKeyFor(repoKey: String) = "last_installed_sha_$repoKey"
+
+    private fun discoveredPkgKeyFor(repoKey: String) = "discovered_pkg_$repoKey"
 
     companion object {
         private const val TAG = "AppUpdateManager"

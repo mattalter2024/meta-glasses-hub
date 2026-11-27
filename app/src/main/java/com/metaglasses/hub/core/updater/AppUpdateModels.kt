@@ -27,6 +27,8 @@ data class RemoteApkArtifact(
     val sizeBytes: Long,
     val updatedAtEpochMs: Long,
     val updatedAtIso: String,
+    val gitBlobSha: String? = null,
+    val releaseTag: String? = null,
     val releaseNotes: String? = null,
     val isApiAssetDownload: Boolean = false
 )
@@ -50,6 +52,8 @@ data class AppUpdateEntry(
     val isInstalled: Boolean = false,
     val installedVersionName: String? = null,
     val installedVersionCode: Long? = null,
+    val installedApkSizeBytes: Long = 0L,
+    val installedApkGitBlobSha: String? = null,
     val installedLastUpdateMs: Long = 0L,
     val remoteArtifact: RemoteApkArtifact? = null,
     val downloadProgress: Float = 0f,
